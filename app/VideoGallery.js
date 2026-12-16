@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const LIKED_STORAGE_KEY = 'liked_videos_v1';
+// Shared in-memory cache so switching between /, /galeri, and /cara-vote is instant with zero flash.
+const CLIENT_CACHE = { likes: null, comments: null };
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -558,7 +560,7 @@ function VideoPlayer({ video, tall, registerRef, isPlaying, onPlayStart, onPlayS
           src={video.src}
           poster={video.poster}
           playsInline
-          preload="metadata"
+          preload={video.poster ? 'none' : 'metadata'}
           onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
           onPlay={() => onPlayStart(video.id)}
@@ -637,15 +639,17 @@ export default function VideoGallery({
   view = 'home',
   videos,
   initialLikes,
-  initialComments = []
+  initialComments
 }) {
-  const [likes, setLikes] = useState(initialLikes);
+  const [likes, setLikes] = useState(
+    () => CLIENT_CACHE.likes || initialLikes || Object.fromEntries(videos.map((v) => [v.id, 0]))
+  );
   const [likedMap, setLikedMap] = useState({});
   const [pendingId, setPendingId] = useState(null);
   const [playingId, setPlayingId] = useState(null);
   const [shareOpen, setShareOpen] = useState(false);
 
-  const [comments, setComments] = useState(initialComments);
+  const [comments, setComments] = useState(() => CLIENT_CACHE.comments || initialComments || []);
   const [authorName, setAuthorName] = useState('');
   const [favoriteVideoId, setFavoriteVideoId] = useState(videos[0]?.id ?? '');
   const [message, setMessage] = useState('');
@@ -662,6 +666,31 @@ export default function VideoGallery({
     } catch {
       setLikedMap({});
     }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetch('/api/likes', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch('/api/comments', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+    ]).then(([likesData, commentsData]) => {
+      if (!active) return;
+      if (likesData && typeof likesData === 'object') {
+        CLIENT_CACHE.likes = likesData;
+        setLikes(likesData);
+      }
+      if (commentsData && Array.isArray(commentsData.comments)) {
+        CLIENT_CACHE.comments = commentsData.comments;
+        setComments(commentsData.comments);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const totalLikes = Object.values(likes).reduce((sum, n) => sum + (Number(n) || 0), 0);
@@ -729,6 +758,7 @@ export default function VideoGallery({
       });
       if (!res.ok) throw new Error('Request failed');
       const data = await res.json();
+      CLIENT_CACHE.likes = data.likes;
       setLikes(data.likes);
     } catch {
       setLikedMap(likedMap);
@@ -765,6 +795,7 @@ export default function VideoGallery({
       });
       if (!res.ok) throw new Error('Gagal mengirim ucapan');
       const data = await res.json();
+      CLIENT_CACHE.comments = data.comments;
       setComments(data.comments);
       setAuthorName('');
       setMessage('');
@@ -788,6 +819,7 @@ export default function VideoGallery({
       });
       if (!res.ok) throw new Error('Delete failed');
       const data = await res.json();
+      CLIENT_CACHE.comments = data.comments;
       setComments(data.comments);
     } catch {
       setComments(previous);
